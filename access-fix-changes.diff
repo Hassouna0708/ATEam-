@@ -1,0 +1,167 @@
+diff -ru -x backfillAccess app.u2c9/base44/entities/Meeting.jsonc fixed/base44/entities/Meeting.jsonc
+--- app.u2c9/base44/entities/Meeting.jsonc	2026-12-26 22:20:54.000000000 +0000
++++ fixed/base44/entities/Meeting.jsonc	2026-12-26 22:24:59.989187539 +0000
+@@ -305,9 +305,7 @@
+           "data.member_ids": "{{user.id}}"
+         },
+         {
+-          "user_condition": {
+-            "role": "user"
+-          }
++          "data.participant_emails": "{{user.email}}"
+         },
+         {
+           "user_condition": {
+diff -ru -x backfillAccess app.u2c9/base44/entities/Participant.jsonc fixed/base44/entities/Participant.jsonc
+--- app.u2c9/base44/entities/Participant.jsonc	2026-12-26 22:20:54.000000000 +0000
++++ fixed/base44/entities/Participant.jsonc	2026-12-26 22:24:59.989310060 +0000
+@@ -73,9 +73,7 @@
+           "data.member_ids": "{{user.id}}"
+         },
+         {
+-          "user_condition": {
+-            "role": "user"
+-          }
++          "data.email": "{{user.email}}"
+         },
+         {
+           "user_condition": {
+diff -ru -x backfillAccess app.u2c9/base44/entities/TranscriptEntry.jsonc fixed/base44/entities/TranscriptEntry.jsonc
+--- app.u2c9/base44/entities/TranscriptEntry.jsonc	2026-12-26 22:20:54.000000000 +0000
++++ fixed/base44/entities/TranscriptEntry.jsonc	2026-12-26 22:24:59.989380897 +0000
+@@ -59,11 +59,6 @@
+         },
+         {
+           "user_condition": {
+-            "role": "user"
+-          }
+-        },
+-        {
+-          "user_condition": {
+             "role": "admin"
+           }
+         }
+diff -ru -x backfillAccess app.u2c9/base44/functions/generateMinutes/entry.ts fixed/base44/functions/generateMinutes/entry.ts
+--- app.u2c9/base44/functions/generateMinutes/entry.ts	2026-12-26 22:20:54.000000000 +0000
++++ fixed/base44/functions/generateMinutes/entry.ts	2026-12-26 22:24:59.989831956 +0000
+@@ -13,6 +13,9 @@
+ 
+     const meeting = await base44.asServiceRole.entities.Meeting.get(meetingId);
+     if (!meeting) return Response.json({ error: 'Meeting not found' }, { status: 404 });
++    if (meeting.created_by_id !== user.id && user.role !== 'admin') {
++      return Response.json({ error: 'Only the meeting host can generate its minutes' }, { status: 403 });
++    }
+ 
+     // Pull on-record transcript entries for this meeting
+     const entries = await base44.asServiceRole.entities.TranscriptEntry.filter(
+diff -ru -x backfillAccess app.u2c9/base44/functions/notifyMeetingChange/entry.ts fixed/base44/functions/notifyMeetingChange/entry.ts
+--- app.u2c9/base44/functions/notifyMeetingChange/entry.ts	2026-12-26 22:20:54.000000000 +0000
++++ fixed/base44/functions/notifyMeetingChange/entry.ts	2026-12-26 22:24:59.989932204 +0000
+@@ -19,6 +19,9 @@
+     } catch (e) {
+       return Response.json({ error: 'Meeting not found' }, { status: 404 });
+     }
++    if (meeting.created_by_id !== user.id && user.role !== 'admin') {
++      return Response.json({ error: 'Only the meeting host can notify its participants' }, { status: 403 });
++    }
+ 
+     const parts = await base44.entities.Participant.filter({ meeting_code: meeting.meeting_code });
+     const emails = [...new Set([
+diff -ru -x backfillAccess app.u2c9/base44/functions/syncGoogleCalendar/entry.ts fixed/base44/functions/syncGoogleCalendar/entry.ts
+--- app.u2c9/base44/functions/syncGoogleCalendar/entry.ts	2026-12-26 22:20:54.000000000 +0000
++++ fixed/base44/functions/syncGoogleCalendar/entry.ts	2026-12-26 22:25:12.251310026 +0000
+@@ -4,7 +4,7 @@
+ const newCode = () => 'M-' + Math.random().toString(36).slice(2, 7).toUpperCase();
+ 
+ const attendeeEmails = (event) =>
+-  (event.attendees || []).map((a) => a.email).filter((e) => typeof e === 'string' && e.includes('@'));
++  (event.attendees || []).map((a) => a.email).filter((e) => typeof e === 'string' && e.includes('@')).map((e) => e.toLowerCase());
+ 
+ // Pulls the signed-in user's upcoming Google Calendar events into the app as
+ // scheduled meetings, so their calendar shows up here without re-booking.
+diff -ru -x backfillAccess app.u2c9/base44/functions/syncRosterVoices/entry.ts fixed/base44/functions/syncRosterVoices/entry.ts
+--- app.u2c9/base44/functions/syncRosterVoices/entry.ts	2026-12-26 22:20:54.000000000 +0000
++++ fixed/base44/functions/syncRosterVoices/entry.ts	2026-12-26 22:24:59.990469247 +0000
+@@ -15,6 +15,9 @@
+     if (!meetingCode) return Response.json({ error: 'A meeting code is required' }, { status: 400 });
+ 
+     const rows = await base44.asServiceRole.entities.Participant.filter({ meeting_code: meetingCode });
++    if (user.role !== 'admin' && rows.some((p) => p.host_id !== user.id)) {
++      return Response.json({ error: 'Only the meeting host can prepare the roster' }, { status: 403 });
++    }
+     const pending = rows.filter((p) => !p.voice_signature?.length && !!p.email);
+     if (!pending.length) return Response.json({ ok: true, filled: 0 });
+ 
+diff -ru -x backfillAccess app.u2c9/base44/functions/transcribeParticipantChunk/entry.ts fixed/base44/functions/transcribeParticipantChunk/entry.ts
+--- app.u2c9/base44/functions/transcribeParticipantChunk/entry.ts	2026-12-26 22:20:54.000000000 +0000
++++ fixed/base44/functions/transcribeParticipantChunk/entry.ts	2026-12-26 22:24:59.990406099 +0000
+@@ -19,6 +19,11 @@
+     }
+     const meeting = await base44.asServiceRole.entities.Meeting.get(meetingId)
+       .catch((e) => (e.status === 404 ? null : Promise.reject(e)));
++    if (!meeting) return Response.json({ error: 'Meeting not found' }, { status: 404 });
++    const inMeeting = meeting.created_by_id === user.id || (meeting.member_ids || []).includes(user.id);
++    if (!inMeeting && user.role !== 'admin') {
++      return Response.json({ error: 'You are not part of this meeting' }, { status: 403 });
++    }
+     const meetingCode = String(body?.meeting_code ?? '').slice(0, 40);
+     const speakerName = String(body?.speaker_name ?? 'Participant').slice(0, 60);
+     const speakerCode = String(body?.speaker_code ?? '').slice(0, 40);
+@@ -51,8 +56,8 @@
+     const entry = await base44.entities.TranscriptEntry.create({
+       meeting_id: meetingId,
+       meeting_code: meetingCode,
+-      host_id: meeting?.created_by_id || '',
+-      member_ids: meeting?.member_ids || [],
++      host_id: meeting.created_by_id || '',
++      member_ids: meeting.member_ids || [],
+       speaker_name: speakerName,
+       speaker_code: speakerCode,
+       text: transcriptText,
+diff -ru -x backfillAccess app.u2c9/src/components/contacts/InviteToMeeting.jsx fixed/src/components/contacts/InviteToMeeting.jsx
+--- app.u2c9/src/components/contacts/InviteToMeeting.jsx	2026-12-26 22:20:56.000000000 +0000
++++ fixed/src/components/contacts/InviteToMeeting.jsx	2026-12-26 22:25:12.251231034 +0000
+@@ -38,7 +38,7 @@
+     if (!m || invitees.length === 0) return;
+     setBusy(true);
+     try {
+-      const emails = [...new Set([...(m.participant_emails || []), ...invitees.map((c) => c.email)])];
++      const emails = [...new Set([...(m.participant_emails || []), ...invitees.map((c) => c.email.trim().toLowerCase())])];
+       await base44.entities.Meeting.update(m.id, { participant_emails: emails });
+       toast({
+         title: 'Invites added',
+diff -ru -x backfillAccess app.u2c9/src/components/meeting/FaceToFaceSetup.jsx fixed/src/components/meeting/FaceToFaceSetup.jsx
+--- app.u2c9/src/components/meeting/FaceToFaceSetup.jsx	2026-12-26 22:20:56.000000000 +0000
++++ fixed/src/components/meeting/FaceToFaceSetup.jsx	2026-12-26 22:25:12.248843876 +0000
+@@ -17,7 +17,7 @@
+   const add = () => {
+     const n = name.trim();
+     if (!n) return;
+-    onAdd({ name: n, email: email.trim() });
++    onAdd({ name: n, email: email.trim().toLowerCase() });
+     setName('');
+     setEmail('');
+   };
+diff -ru -x backfillAccess app.u2c9/src/pages/Home.jsx fixed/src/pages/Home.jsx
+--- app.u2c9/src/pages/Home.jsx	2026-12-26 22:20:56.000000000 +0000
++++ fixed/src/pages/Home.jsx	2026-12-26 22:25:12.251045849 +0000
+@@ -795,7 +795,8 @@
+ 
+   // Host adds a participant manually — they join the roster right away (e.g.
+   // someone in the room without a device) and their email gets the minutes.
+-  const addParticipantManually = async ({ name, email }) => {
++  const addParticipantManually = async ({ name, email: typedEmail }) => {
++    const email = typedEmail?.trim().toLowerCase();
+     const m = meetingRef.current;
+     if (!m || !name) return;
+     try {
+@@ -1109,7 +1110,8 @@
+     setManualSpeaker(null);
+   };
+ 
+-  const addFaceAttendee = async ({ name, email }) => {
++  const addFaceAttendee = async ({ name, email: typedEmail }) => {
++    const email = typedEmail?.trim().toLowerCase();
+     const m = meetingRef.current;
+     if (!m || !name) return;
+     try {
